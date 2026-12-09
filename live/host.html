@@ -1,0 +1,359 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>경매 게임 · 호스트</title>
+  <link rel="stylesheet" href="style.css">
+  <script src="https://cdn.jsdelivr.net/npm/qrcode-generator@1.4.4/qrcode.js"></script>
+  <style>
+    .lobby { display: grid; grid-template-columns: 300px 1fr; gap: 28px; align-items: center; }
+    .qr svg { width: 100%; height: auto; border-radius: 16px; background: #fff; }
+    .code { font-size: 72px; font-weight: 900; letter-spacing: 8px; color: var(--red); }
+    .url { font-size: 20px; font-weight: 700; word-break: break-all; }
+    .topbar { display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap; margin-bottom: 8px; }
+    .roomtag { font-weight: 800; font-size: 18px; background: var(--sky); padding: 8px 16px; border-radius: 999px; }
+    .controls { display: flex; gap: 12px; flex-wrap: wrap; justify-content: center; margin: 6px 0 10px; }
+    .reveal-on { background: #ffecb3 !important; color: #e65100 !important; }
+    @media (max-width: 760px) { .lobby { grid-template-columns: 1fr; } }
+  </style>
+</head>
+<body>
+<div class="container">
+  <div id="modeBanner" class="mode-banner" hidden>
+    ⚠ 테스트 모드: Firebase 설정이 비어 있어 <b>같은 브라우저의 다른 탭</b>끼리만 연결됩니다. 수업 전에 firebase-config.js 를 채워주세요.
+  </div>
+
+  <!-- ① 방 만들기 -->
+  <section id="setup" hidden>
+    <h1>🎯 익명 경매 게임 · 호스트</h1>
+    <p class="sub">설정을 확인하고 방을 만들면 학생용 접속 코드와 QR이 나옵니다.</p>
+    <div class="row">
+      <div class="field grow"><label>팀 수</label><input id="cfgTeams" type="number" min="2" max="12" value="6"></div>
+      <div class="field grow"><label>팀별 시작 금액</label><input id="cfgStart" type="number" min="1" value="1000"></div>
+      <div class="field grow"><label>타이머(초) · 입찰할 때마다 다시 시작</label><input id="cfgTimer" type="number" min="3" max="120" value="10"></div>
+    </div>
+    <div class="field">
+      <label>경매 순서 (쉼표로 구분)</label>
+      <div class="row">
+        <input id="cfgItems" class="grow" value="8, 7, 2, 4, 10, 5, 6, 1, 12, 11, 15, 13, 14, 9, 3" style="width:auto">
+        <button class="light" id="shuffleBtn">🔀 무작위 섞기</button>
+      </div>
+    </div>
+    <button class="big" id="createBtn">방 만들기</button>
+    <div class="panel" id="resumeBox" hidden>
+      <b>이전 방으로 돌아가기:</b> <span id="resumeCode"></span>
+      <button class="light" id="resumeBtn" style="margin-left:10px">이어서 진행</button>
+    </div>
+  </section>
+
+  <!-- ② 게임 -->
+  <section id="game" hidden>
+    <div class="topbar">
+      <span class="roomtag">방 코드 <span id="roomCode2"></span> · <span id="joinUrlSmall" class="muted"></span></span>
+      <div class="row">
+        <button class="ghost" id="revealBtn" title="강사만 볼 때 켜세요">👁 팀 정보 숨김</button>
+        <button class="ghost" id="newRoomBtn">새 방</button>
+      </div>
+    </div>
+
+    <!-- 대기실 -->
+    <div id="lobby" hidden>
+      <div class="lobby">
+        <div class="qr" id="qr"></div>
+        <div>
+          <div class="muted" style="font-size:20px;font-weight:700">태블릿으로 QR을 찍거나 아래 주소로 접속하세요</div>
+          <div class="url" id="joinUrl"></div>
+          <div class="muted" style="margin-top:12px;font-weight:700">방 코드</div>
+          <div class="code" id="roomCode"></div>
+        </div>
+      </div>
+      <div class="panel">
+        <h2>접속한 팀</h2>
+        <div class="teams-online" id="onlineLobby"></div>
+      </div>
+      <div class="center" style="margin-top:20px"><button class="big" id="startBtn">🎯 경매 시작</button></div>
+    </div>
+
+    <!-- 진행 -->
+    <div id="play" hidden>
+      <div class="order" id="order"></div>
+      <div class="cards">
+        <div class="card"><strong>회차</strong><div class="v" id="round">-</div></div>
+        <div class="card"><strong>현재 경매 숫자</strong><div class="v item" id="item">-</div></div>
+        <div class="card hl"><strong>최고 입찰가</strong><div class="v" id="highBid">0</div></div>
+        <div class="card"><strong>최고 입찰 팀</strong><div class="v" id="highTeam">-</div></div>
+        <div class="card"><strong>남은 시간</strong><div class="v timer" id="timer">-</div></div>
+      </div>
+      <div class="status" id="status"></div>
+      <div class="controls">
+        <button class="big" id="nextBtn">낙찰 확정 · 다음 숫자 ▶</button>
+        <button class="light" id="restartBtn">⟳ 이 숫자 다시 경매</button>
+        <button class="light" id="undoBtn">↩ 이전 숫자로 되돌리기</button>
+      </div>
+      <div class="panel">
+        <div class="row" style="justify-content:space-between">
+          <h2 style="margin:0">접속한 팀</h2>
+          <span class="muted">입찰 횟수 <b id="bidCount">0</b> · 유찰 <b id="unsold">-</b></span>
+        </div>
+        <div class="teams-online" id="onlinePlay" style="margin-top:12px"></div>
+      </div>
+    </div>
+
+    <!-- 팀 현황 (강사용 / 종료 후 공개) -->
+    <div id="tableBox" class="panel" hidden>
+      <h2 id="tableTitle">팀 현황</h2>
+      <table>
+        <thead><tr><th>팀</th><th>남은 금액</th><th>얻은 숫자</th><th>숫자 합계</th></tr></thead>
+        <tbody id="teamRows"></tbody>
+      </table>
+      <div id="logBox"></div>
+    </div>
+
+    <div id="finished" class="center" hidden style="margin-top:16px">
+      <div class="status done">🏁 경매가 모두 끝났습니다</div>
+      <button class="big" id="showResultBtn">📊 결과 공개</button>
+    </div>
+  </section>
+</div>
+<div class="toast" id="toast"></div>
+
+<script type="module">
+import { initDB, MODE, arr, clone, tkey, normTeams } from './db.js';
+
+const $ = (id) => document.getElementById(id);
+const DB = await initDB();
+if (MODE === 'local') $('modeBanner').hidden = false;
+
+let room = new URLSearchParams(location.search).get('room');
+let S = null;              // 방 전체 상태
+let online = {};           // 팀별 접속 수
+let reveal = false;        // 강사용 팀 정보 보기
+let unsubs = [];
+
+function toast(msg, kind = '') {
+  const t = $('toast');
+  t.textContent = msg; t.className = 'toast show ' + kind;
+  clearTimeout(toast._h); toast._h = setTimeout(() => (t.className = 'toast'), 2200);
+}
+const base = () => `rooms/${room}`;
+const studentUrl = () => new URL(`./?room=${room}`, location.href).href;
+
+// ───────── 방 만들기 ─────────
+function showSetup() {
+  $('setup').hidden = false; $('game').hidden = true;
+  const last = localStorage.getItem('auction-host-room');
+  if (last) { $('resumeBox').hidden = false; $('resumeCode').textContent = last; }
+}
+$('shuffleBtn').onclick = () => {
+  const items = parseItems();
+  for (let i = items.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [items[i], items[j]] = [items[j], items[i]]; }
+  $('cfgItems').value = items.join(', ');
+};
+$('resumeBtn').onclick = () => go(localStorage.getItem('auction-host-room'));
+function parseItems() {
+  return $('cfgItems').value.split(/[,\s]+/).map((s) => parseInt(s, 10)).filter((n) => !isNaN(n));
+}
+$('createBtn').onclick = async () => {
+  const teams = Math.min(12, Math.max(2, parseInt($('cfgTeams').value, 10) || 6));
+  const start = Math.max(1, parseInt($('cfgStart').value, 10) || 1000);
+  const timer = Math.min(120, Math.max(3, parseInt($('cfgTimer').value, 10) || 10));
+  const items = parseItems();
+  if (!items.length) return toast('경매 순서를 입력하세요', 'err');
+  $('createBtn').disabled = true;
+  let code;
+  for (let i = 0; i < 20; i++) {
+    code = String(Math.floor(1000 + Math.random() * 9000));
+    if (!(await DB.get(`rooms/${code}/config`))) break;
+  }
+  const tm = {};
+  for (let i = 1; i <= teams; i++) tm[tkey(i)] = { spent: 0 };
+  await DB.set(`rooms/${code}`, {
+    config: { teams, start, timer, items, createdAt: Date.now() },
+    live: { status: 'lobby', round: 0, highBid: 0, highTeam: 0, deadline: 0, bids: 0 },
+    teams: tm,
+  });
+  $('createBtn').disabled = false;
+  go(code);
+};
+$('newRoomBtn').onclick = () => {
+  if (S && S.live.status !== 'finished' && S.live.status !== 'lobby' && !confirm('진행 중인 방을 떠나 새 방을 만들까요? (지금 방은 그대로 남아 있습니다)')) return;
+  localStorage.removeItem('auction-host-room');
+  history.replaceState(null, '', location.pathname);
+  unsubs.forEach((u) => u && u()); unsubs = []; room = null; S = null;
+  showSetup(); $('resumeBox').hidden = true;
+};
+
+function go(code) {
+  room = code;
+  localStorage.setItem('auction-host-room', code);
+  history.replaceState(null, '', `?room=${code}`);
+  unsubs.forEach((u) => u && u()); unsubs = [];
+  unsubs.push(DB.on(base(), (v) => {
+    if (!v || !v.config) { toast('방을 찾을 수 없습니다', 'err'); localStorage.removeItem('auction-host-room'); showSetup(); return; }
+    const c = v.config;
+    S = {
+      config: { ...c, items: arr(c.items) },
+      live: v.live || { status: 'lobby' },
+      teams: normTeams(v.teams, c.teams),
+      unsold: arr(v.unsold),
+      log: arr(v.log),
+      history: arr(v.history),
+    };
+    render();
+  }));
+  unsubs.push(DB.on(`${base()}/presence`, (p) => {
+    online = {};
+    for (const [k, v] of Object.entries(p || {})) online[k] = Object.keys(v || {}).length;
+    render();
+  }));
+  $('setup').hidden = true; $('game').hidden = false;
+  $('roomCode').textContent = code; $('roomCode2').textContent = code;
+  $('joinUrl').textContent = studentUrl(); $('joinUrlSmall').textContent = studentUrl();
+  try {
+    const qr = qrcode(0, 'M'); qr.addData(studentUrl()); qr.make();
+    $('qr').innerHTML = qr.createSvgTag({ cellSize: 8, margin: 2, scalable: true });
+  } catch { $('qr').textContent = ''; }
+}
+
+// ───────── 진행 동작 ─────────
+const T = () => S.config.timer * 1000;
+$('startBtn').onclick = () =>
+  DB.set(`${base()}/live`, { status: 'bidding', round: 0, highBid: 0, highTeam: 0, deadline: DB.now() + T(), bids: 0 });
+
+$('nextBtn').onclick = async () => {
+  const L0 = S.live;
+  if (L0.status !== 'bidding') return;
+  if (DB.now() < L0.deadline && !confirm('아직 시간이 남았습니다. 지금 마감하고 낙찰할까요?')) return;
+  // 1) 마감 (이 순간 이후 들어오는 입찰은 거절됨)
+  const r = await DB.tx(`${base()}/live`, (cur) => {
+    if (cur === null) return null;
+    if (cur.status !== 'bidding') return;
+    cur.status = 'closing';
+    return cur;
+  });
+  if (!r.committed || !r.value) return;
+  const L = r.value;
+  const items = S.config.items;
+  const item = items[L.round];
+  const teams = clone(S.teams), unsold = [...S.unsold], log = clone(S.log), hist = clone(S.history);
+  hist.push({ teams: clone(S.teams), unsold: [...S.unsold], log: clone(S.log), live: { ...L, status: 'bidding' } });
+  if (L.highTeam) {
+    const t = teams[tkey(L.highTeam)];
+    t.spent += L.highBid; t.items.push(item);
+  } else unsold.push(item);
+  log.push({ round: L.round, item, price: L.highTeam ? L.highBid : 0, team: L.highTeam || 0 });
+  const next = L.round + 1;
+  const live = next >= items.length
+    ? { status: 'finished', round: L.round, highBid: 0, highTeam: 0, deadline: 0, bids: 0 }
+    : { status: 'bidding', round: next, highBid: 0, highTeam: 0, deadline: DB.now() + T(), bids: 0 };
+  await DB.update({
+    [`${base()}/teams`]: teams, [`${base()}/unsold`]: unsold, [`${base()}/log`]: log,
+    [`${base()}/history`]: hist, [`${base()}/live`]: live,
+  });
+  toast(L.highTeam ? `숫자 ${item} → ${L.highBid} 에 낙찰` : `숫자 ${item} 유찰`, 'ok');
+};
+
+$('restartBtn').onclick = () => {
+  if (!confirm('이 숫자의 입찰을 모두 지우고 처음부터 다시 경매할까요?')) return;
+  DB.set(`${base()}/live`, { status: 'bidding', round: S.live.round, highBid: 0, highTeam: 0, deadline: DB.now() + T(), bids: 0 });
+};
+
+$('undoBtn').onclick = async () => {
+  const hist = clone(S.history);
+  const snap = hist.pop();
+  if (!snap) return toast('되돌릴 이전 숫자가 없습니다', 'err');
+  if (!confirm(`숫자 ${S.config.items[snap.live.round]} 의 낙찰을 취소하고 그 시점(마감 직후)으로 되돌릴까요?`)) return;
+  await DB.update({
+    [`${base()}/teams`]: snap.teams, [`${base()}/unsold`]: snap.unsold || [], [`${base()}/log`]: snap.log || [],
+    [`${base()}/history`]: hist, [`${base()}/live`]: { ...snap.live, status: 'bidding', deadline: DB.now() },
+  });
+  toast('되돌렸습니다. 다시 낙찰하거나 ⟳ 다시 경매를 누르세요');
+};
+
+$('revealBtn').onclick = () => { reveal = !reveal; render(); };
+$('showResultBtn').onclick = () => { reveal = true; render(); };
+
+// ───────── 화면 그리기 ─────────
+function teamDots() {
+  let h = '';
+  for (let i = 1; i <= S.config.teams; i++) {
+    const n = online[tkey(i)] || 0;
+    h += `<span class="tdot ${n ? 'on' : ''}">${i}팀${n > 1 ? ` ×${n}` : ''}</span>`;
+  }
+  return h;
+}
+const avail = (k) => S.config.start - S.teams[k].spent;
+const sum = (k) => S.teams[k].items.reduce((a, b) => a + b, 0);
+
+function render() {
+  if (!S) return;
+  const L = S.live, items = S.config.items, st = L.status;
+  $('lobby').hidden = st !== 'lobby';
+  $('play').hidden = st === 'lobby';
+  $('finished').hidden = st !== 'finished';
+  $('onlineLobby').innerHTML = teamDots();
+  $('onlinePlay').innerHTML = teamDots();
+  $('revealBtn').textContent = reveal ? '🙈 팀 정보 숨기기' : '👁 팀 정보 보기(강사용)';
+  $('revealBtn').classList.toggle('reveal-on', reveal);
+
+  if (st !== 'lobby') {
+    const done = {};
+    S.log.forEach((g) => (done[g.round] = g));
+    $('order').innerHTML = items.map((n, i) => {
+      const g = done[i];
+      if (i === L.round && st !== 'finished') return `<div class="chip cur">${n}<small>진행 중</small></div>`;
+      if (g) return g.team ? `<div class="chip sold">${n}<small>${g.price}${reveal ? ` · ${g.team}팀` : ''}</small></div>`
+                           : `<div class="chip unsold">${n}<small>유찰</small></div>`;
+      return `<div class="chip">${n}<small>&nbsp;</small></div>`;
+    }).join('');
+    $('round').textContent = `${Math.min(L.round + 1, items.length)}/${items.length}`;
+    $('item').textContent = st === 'finished' ? '종료' : items[L.round];
+    $('highBid').textContent = L.highBid || 0;
+    $('highTeam').textContent = !L.highTeam ? '-' : reveal ? `${L.highTeam}팀` : '익명';
+    $('bidCount').textContent = L.bids || 0;
+    $('unsold').textContent = S.unsold.length ? S.unsold.join(', ') : '-';
+    $('nextBtn').disabled = st !== 'bidding';
+    $('restartBtn').disabled = st !== 'bidding' && st !== 'closing';
+    $('undoBtn').disabled = !S.history.length;
+  }
+
+  // 팀 표
+  $('tableBox').hidden = !reveal || st === 'lobby';
+  $('tableTitle').textContent = st === 'finished' ? '📊 최종 결과' : '팀 현황 (강사용 · 학생에게 보이지 않게 주의)';
+  let rows = '';
+  for (let i = 1; i <= S.config.teams; i++) {
+    const k = tkey(i);
+    const lead = st === 'bidding' && L.highTeam === i;
+    rows += `<tr class="${lead ? 'lead' : ''}"><td>${i}팀${lead ? ' 🔺' : ''}</td><td>${avail(k)}</td><td>${S.teams[k].items.join(', ') || '-'}</td><td>${sum(k)}</td></tr>`;
+  }
+  $('teamRows').innerHTML = rows;
+  tick();
+}
+
+function tick() {
+  if (!S || $('play').hidden) return;
+  const L = S.live;
+  const el = $('timer'), s = $('status');
+  if (L.status === 'bidding') {
+    const left = Math.max(0, Math.ceil((L.deadline - DB.now()) / 1000));
+    el.textContent = left; el.classList.toggle('low', left <= 3);
+    if (left > 0) {
+      s.className = 'status bidding';
+      s.textContent = L.highBid ? `입찰 진행 중 · 최고 ${L.highBid}` : '입찰을 받고 있습니다';
+    } else {
+      s.className = 'status closed';
+      s.textContent = L.highTeam ? `⏰ 마감! ${L.highBid}에 낙찰 예정 → "낙찰 확정" 을 누르세요` : '⏰ 마감! 입찰 없음 → 유찰 처리됩니다';
+    }
+  } else if (L.status === 'closing') {
+    el.textContent = 0; s.className = 'status closed'; s.textContent = '낙찰 처리 중…';
+  } else if (L.status === 'finished') {
+    el.textContent = '-'; s.className = 'status done'; s.textContent = '경매 종료';
+  }
+}
+setInterval(tick, 250);
+
+if (room) go(room); else showSetup();
+</script>
+</body>
+</html>
